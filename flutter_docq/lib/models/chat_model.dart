@@ -74,11 +74,13 @@ class AnswerResponse {
   final String answer;
   final List<Citation> citations;
   final int documentId;
+  final List<String>? clarifyingQuestions;
 
   AnswerResponse({
     required this.answer,
     required this.citations,
     required this.documentId,
+    this.clarifyingQuestions,
   });
 
   factory AnswerResponse.fromJson(Map<String, dynamic> json) {
@@ -91,6 +93,9 @@ class AnswerResponse {
       answer: json['answer'],
       citations: citationList,
       documentId: json['document_id'],
+      clarifyingQuestions: json['clarifying_questions'] != null
+          ? List<String>.from(json['clarifying_questions'])
+          : null,
     );
   }
 }

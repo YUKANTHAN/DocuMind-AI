@@ -22,6 +22,8 @@ class _HomeScreenState extends State<HomeScreen>
   final DocumentProvider _docProvider = DocumentProvider();
   late final TextEditingController _questionController;
   int _currentDocId = 0;
+  List<int> _selectedDocIds = [];
+  String _searchQuery = '';
   bool _isLoading = false;
   String? _error;
   DocumentContext? _currentContext;
@@ -102,6 +104,15 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Future<void> _sendQuestion() async {
+    if (_searchQuery.isNotEmpty) {
+      // If we were searching, just clear search and go back to normal input
+      setState(() {
+        _searchQuery = '';
+        _questionController.clear();
+      });
+      return;
+    }
+
     final question = _questionController.text.trim();
     if (question.isEmpty || _currentContext == null) return;
 
@@ -117,16 +128,39 @@ class _HomeScreenState extends State<HomeScreen>
         systemPrompt: _currentContext!.filename,
       );
 
-      setState(() {
-        _chatHistory.add(ChatModel(
-          id: _chatHistory.length + 1,
-          question: question,
-          answer: response.answer,
-          timestamp: DateTime.now(),
-          documentId: _currentContext!.docId,
-        ));
+      // Handle agentic clarifying questions
+      if (response.clarifying_questions != null && response.clarifying_questions.isNotEmpty) {
+        // Show clarifying questions as chat messages
+        setState(() {
+          _chatHistory.add(ChatModel(
+            id: _chatHistory.length + 1,
+            question: question,
+            answer: 'Your question is ambiguous. ' + response.clarifying_questions[0],
+            timestamp: DateTime.now(),
+            documentId: _currentContext!.docId,
+          ));
+          _chatHistory.add(ChatModel(
+            id: _chatHistory.length + 2,
+            question: '',
+            answer: response.clarifying_questions[1],
+            timestamp: DateTime.now(),
+            documentId: _currentContext!.docId,
+          ));
+        });
         _questionController.clear();
-      });
+      } else {
+        // Normal answer flow
+        setState(() {
+          _chatHistory.add(ChatModel(
+            id: _chatHistory.length + 1,
+            question: question,
+            answer: response.answer,
+            timestamp: DateTime.now(),
+            documentId: _currentContext!.docId,
+          ));
+          _questionController.clear();
+        });
+      }
     } catch (e) {
       setState(() => _error = 'Error: ${e.toString()}');
     } finally {
@@ -334,6 +368,36 @@ class _HomeScreenState extends State<HomeScreen>
     return index.isOdd;
   }
 
+  List<Widget> _buildDocSelector(bool isDark) {
+    // Return checkboxes for document selection in comparison mode
+    final docs = _docProvider.getDocuments();
+    return docs.map((doc) => CheckboxListTile(
+      value: _selectedDocIds.contains(doc.id),
+      onChanged: (bool? value) {
+        setState(() {
+          if (value!) {
+            _selectedDocIds.add(doc.id);
+          } else {
+            _selectedDocIds.remove(doc.id);
+          }
+        });
+      },
+      title: Text(
+        doc.filename,
+        style: TextStyle(
+          color: isDark ? Colors.white : Colors.black87,
+          fontSize: 12,
+        ),
+      ),
+      secondary: Icon(
+        _selectedDocIds.contains(doc.id)
+            ? Icons.check_circle
+            : Icons.radio_button_unchecked,
+        color: _selectedDocIds.contains(doc.id) ? Color(0xFF7B68EE) : Color(0xFF8888A0),
+      ),
+    )).toList();
+  }
+
   List<Citation> _extractCitations(String text) {
     final citations = <Citation>[];
     final regExp = RegExp(r'\[Page (\d+), Paragraph (\d+)\]');
@@ -439,58 +503,360 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  Widget _buildInputArea(bool isDark) {
+Widget _buildInputArea(bool isDark) {
+    // If multiple documents are selected, show comparison mode
+    if (_selectedDocIds.length >= 2) {
+      return _buildComparisonInput(isDark);
+    }
     return Container(
-      color: isDark ? const Color(0xFF111114) : const Color(0xFFE2E2E8),
+      color: isDark ? const Color(0xFF111114) : Colors.white,
       padding: const EdgeInsets.all(12),
-      child: Row(
+      child: _searchQuery.isNotEmpty
+          ? _buildSearchResults(isDark)
+          : _buildNormalInput(isDark),
+    );
+  }
+
+  Widget _buildComparisonInput(bool isDark) {
+    return Container(
+      color: isDark ? const Color(0xFF111114) : Colors.white,
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                color: isDark ? const Color(0xFF0C0C0E) : Colors.white,
-                borderRadius: BorderRadius.circular(12),
-                border: Border.all(color: isDark ? Color(0x22FFFFFF) : Color(0xBBCCCCCC)),
-              ),
-              child: TextField(
-                controller: _questionController,
-                decoration: const InputDecoration(
-                  hintText: 'Ask a question about the document...',
-                  border: InputBorder.none,
-                  contentPadding:
-                      EdgeInsets.symmetric(horizontal: 16, vertical: 14),
-                ),
-                style: TextStyle(
-                  color: isDark ? Colors.white : Colors.black87,
-                ),
-                maxLines: 3,
-              ),
+          Text(
+            'Compare Documents',
+            style: TextStyle(
+              color: isDark ? Colors.white : Colors.black87,
+              fontSize: 16,
+              fontWeight: FontWeight.w600,
             ),
-            const SizedBox(width: 8),
-          ],
-          MaterialButton(
-            onPressed: _sendQuestion,
-            disabledColor: Colors.grey,
-            color: const Color(0xFF7B68EE),
-            textColor: Colors.white,
-            child: _isLoading
-                ? const SizedBox(
-                    width: 20,
-                    height: 20,
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      color: Colors.white,
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Selecting $_selectedDocIds documents',
+            style: TextStyle(
+              color: Color(0xFF8888A0),
+              fontSize: 12,
+            ),
+          ),
+          const Divider(color: Color(0xFF2A2A35)),
+          const SizedBox(height: 8),
+          // Show selected document filenames
+          ..._buildDocSelector(isDark),
+          const SizedBox(height: 8),
+          // Input field for the comparison question
+          Row(
+            children: [
+              Expanded(
+                child: Container(
+                  decoration: BoxDecoration(
+                    color: isDark ? const Color(0xFF0C0C0E) : Colors.white,
+                    borderRadius: BorderRadius.circular(12),
+                    border: Border.all(color: isDark ? Color(0x22FFFFFF) : Color(0xBBCCCCCC)),
+                  ),
+                  child: TextField(
+                    controller: _questionController,
+                    decoration: const InputDecoration(
+                      hintText: 'Ask a question comparing the documents...',
+                      border: InputBorder.none,
+                      contentPadding:
+                          EdgeInsets.symmetric(horizontal: 16, vertical: 14),
                     ),
-                  )
-                : const Text('Send', style: TextStyle(fontWeight: FontWeight.w500)),
-            minWidth: 80,
-            height: 44,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(22),
-            ),
+                    style: TextStyle(
+                      color: isDark ? Colors.white : Colors.black87,
+                    ),
+                    maxLines: 3,
+                  ),
+                ),
+                const SizedBox(width: 8),
+              ],
+              MaterialButton(
+                onPressed: _sendQuestion,
+                disabledColor: Colors.grey,
+                color: const Color(0xFF7B68EE),
+                textColor: Colors.white,
+                child: _isLoading
+                    ? const SizedBox(
+                        width: 20,
+                        height: 20,
+                        child: CircularProgressIndicator(
+                          strokeWidth: 2,
+                          color: Colors.white,
+                        ),
+                      )
+                    : const Text('Compare', style: TextStyle(fontWeight: FontWeight.w500)),
+                minWidth: 80,
+                height: 44,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(22),
+                ),
+              ),
+            ],
           ),
         ],
       ),
+    );
+  }
+
+  Widget _buildNormalInput(bool isDark) {
+    return Row(
+      children: [
+        Expanded(
+          child: Container(
+            decoration: BoxDecoration(
+              color: isDark ? const Color(0xFF0C0C0E) : Colors.white,
+              borderRadius: BorderRadius.circular(12),
+              border: Border.all(color: isDark ? Color(0x22FFFFFF) : Color(0xBBCCCCCC)),
+            ),
+            child: TextField(
+              controller: _questionController,
+              decoration: const InputDecoration(
+                hintText: 'Ask a question about the document...',
+                border: InputBorder.none,
+                contentPadding:
+                    EdgeInsets.symmetric(horizontal: 16, vertical: 14),
+              ),
+              style: TextStyle(
+                color: isDark ? Colors.white : Colors.black87,
+              ),
+              maxLines: 3,
+            ),
+          ),
+          const SizedBox(width: 8),
+        ],
+        MaterialButton(
+          onPressed: _sendQuestion,
+          disabledColor: Colors.grey,
+          color: const Color(0xFF7B68EE),
+          textColor: Colors.white,
+          child: _isLoading
+              ? const SizedBox(
+                  width: 20,
+                  height: 20,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2,
+                    color: Colors.white,
+                  ),
+                )
+                : const Text('Send', style: TextStyle(fontWeight: FontWeight.w500)),
+          minWidth: 80,
+          height: 44,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(22),
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildSearchResults(bool isDark) {
+    return Container(
+      color: isDark ? const Color(0xFF111114) : Colors.white,
+      padding: const EdgeInsets.all(12),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Row(
+            children: [
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                decoration: BoxDecoration(
+                  color: isDark ? Color(0xFF0C0C0E) : Color(0xFFE0E0E0),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Row(
+                  children: [
+                    const Icon(Icons.search, color: Color(0xFF8888A0), size: 18),
+                    const SizedBox(width: 8),
+                    Expanded(
+                      child: TextField(
+                        onSubmitted: (_) => _performSearch(),
+                        decoration: const InputDecoration(
+                          hintText: 'Search documents...',
+                          border: InputBorder.none,
+                        ),
+                        style: TextStyle(
+                          color: isDark ? Colors.white : Colors.black87,
+                        ),
+                      ),
+                    ),
+                    IconButton(
+                      icon: const Icon(Icons.close, color: Color(0xFFA5484D)),
+                      onPressed: () {
+                        setState(() {
+                          _searchQuery = '';
+                          _questionController.clear();
+                        });
+                      },
+                    ),
+                  ],
+                ),
+              ),
+              IconButton(
+                icon: const Icon(Icons.clear, color: Color(0xFFA5484D)),
+                onPressed: () {
+                  setState(() {
+                    _searchQuery = '';
+                    _questionController.clear();
+                  });
+                },
+              ),
+            ],
+          ),
+          const Divider(color: Color(0xFF2A2A35)),
+          Expanded(
+            child: _buildSearchResultsList(isDark),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildSearchResultsList(bool isDark) {
+    // If we have an active document, search within its content
+    if (_currentContext != null && _currentContext!.content.isNotEmpty) {
+      return _buildContentSearchResults(isDark);
+    }
+
+    // No active document - show matching documents from the library
+    return _buildDocumentSearchResults(isDark);
+  }
+
+  Widget _buildContentSearchResults(bool isDark) {
+    final searchTerm = _searchQuery.toLowerCase();
+    final results = <String>[];
+
+    if (_currentContext!.content.isNotEmpty) {
+      final contentLower = _currentContext!.content.toLowerCase();
+      final positions = <int>[];
+
+      // Find all occurrences
+      for (int i = 0; i <= contentLower.length - _searchQuery.length; i++) {
+        if (contentLower.substring(i, i + _searchQuery.length) == searchTerm) {
+          positions.add(i);
+        }
+      }
+
+      // Show context around each match
+      for (int pos in positions.take(5)) {
+        final start = max(0, pos - 100);
+        final end = min(_currentContext!.content.length, pos + _searchQuery.length + 100);
+        final context = _currentContext!.content.substring(start, end);
+        results.add('Found at position: ...$context...');
+      }
+    }
+
+    if (results.isEmpty) {
+      return Center(
+        child: Text(
+          'No matches found in "${_currentContext!.filename}".',
+          style: TextStyle(color: Color(0xFF8888A0), fontSize: 14),
+        ),
+      );
+    }
+
+    return ListView.builder(
+      padding: const EdgeInsets.all(8),
+      itemCount: results.length,
+      itemBuilder: (context, index) => Padding(
+        padding: const EdgeInsets.symmetric(vertical: 4),
+        child: Container(
+          color: isDark ? Color(0xFF16161a) : Color(0xFFF5F5F5),
+          padding: const EdgeInsets.all(12),
+          child: Text(
+            results[index],
+            style: TextStyle(color: isDark ? Colors.white : Colors.black87, fontSize: 13),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildDocumentSearchResults(bool isDark) {
+    // Show documents that match the search query
+    final matchingDocs = _docProvider.searchDocuments(query: _searchQuery);
+
+    return FutureBuilder<
+        List<DocumentModel>>(
+      future: matchingDocs,
+      builder: (context, snapshot) {
+        if (snapshot.connectionState == ConnectionState.waiting) {
+          return const Center(child: CircularProgressIndicator());
+        }
+
+        final docs = snapshot.data ?? [];
+
+        if (docs.isEmpty) {
+          return Center(
+            child: Text(
+              'No documents match "$_searchQuery".',
+              style: TextStyle(color: Color(0xFF8888A0), fontSize: 14),
+            ),
+          );
+        }
+
+        return ListView.builder(
+          padding: const EdgeInsets.all(8),
+          itemCount: docs.length,
+          itemBuilder: (context, index) => InkWell(
+            onTap: () async {
+              final doc = docs[index];
+              // Load this document's context
+              final context = await _docProvider.getDocumentContext(docId: doc.id);
+              setState(() {
+                _currentContext = context;
+                _currentDocId = doc.id;
+                _searchQuery = '';
+                _questionController.clear();
+              });
+            },
+            child: Container(
+              color: isDark ? Color(0xFF16161a) : Color(0xFFF5F5F5),
+              padding: const EdgeInsets.all(12),
+              child: Row(
+                children: [
+                  Icon(
+                    Icons.description,
+                    color: _currentContext?.docId == doc.id
+                        ? Color(0xFF7B68EE)
+                        : Color(0xFF8888A0),
+                  ),
+                  const SizedBox(width: 12),
+                  Expanded(
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        Text(
+                          doc.filename,
+                          style: TextStyle(
+                            color: isDark ? Colors.white : Colors.black87,
+                            fontWeight: FontWeight.w500,
+                          ),
+                        ),
+                        Text(
+                          'Uploaded: ${doc.uploadDate.toString().substring(0, 16)}',
+                          style: TextStyle(
+                            color: Color(0xFF8888A0),
+                            fontSize: 10,
+                          ),
+                        ),
+                      ],
+                    ),
+                  ),
+                  _currentContext?.docId == doc.id
+                      ? Icon(
+                          Icons.check_circle,
+                          color: Color(0xFF30A46C),
+                          size: 20,
+                        )
+                      : const SizedBox.shrink(),
+                ],
+              ),
+            ),
+          ),
+        );
+      },
     );
   }
 
@@ -521,6 +887,15 @@ class _HomeScreenState extends State<HomeScreen>
         ],
       ),
     );
+  }
+
+  void _performSearch() {
+    setState(() {
+      _searchQuery = _questionController.text.trim();
+      _questionController.clear();
+    });
+    // Search within current document
+    setState(() {});
   }
 
   void _showPromptSettings() {

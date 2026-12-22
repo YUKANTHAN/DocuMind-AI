@@ -94,37 +94,30 @@ For documents exceeding the 30,000-character context window:
 
 ---
 
-## 🧠 AI Approach & Prompt Design
+## 🧠 Conversation Memory
 
-### Strict Grounding Prompt
-The system enforces that answers come **ONLY** from the provided document:
+The system remembers previous questions and answers to avoid repetition:
 
-```
-1. Answer ONLY using the information found in the DOCUMENT TEXT below.
-2. If the answer is not present, respond with exactly: "Not available in document"
-3. Do NOT use external knowledge or hallucinate facts
-4. Always mention page number(s) and paragraph position
-5. Format citations as: [Page X, Paragraph Y]
-```
+- **Deduplication**: If you ask a question similar to one you've asked before (about the same document), the system returns the cached answer from memory
+- **Retention**: Last 10 question-answer pairs per user are stored in SQLite
+- **Efficiency**: Repeated queries are served instantly from memory without re-processing the AI
 
-### Vector Database & RAG (Continued)
-The system automatically:
-- Detects document size at upload time
-- Uses full-text context for documents < 20,000 chars
-- Uses ChromaDB RAG for documents > 20,000 chars
-- Maintains citation accuracy regardless of method used
+### How It Works
+1. When you ask a question, the system hashes it and checks SQLite `chat_memory` table
+2. If a similar question exists from the same document, the cached answer is returned
+3. If not found, the AI generates a new answer and saves it to memory
+4. Only the last 10 entries per user are kept (oldest auto-removed)
 
-### Multi-Modal Processing
-- **PDFs**: PyPDF2 extracts text, tagged with `--- [PAGE X] ---` and `--- [PARA Y] ---` markers
-- **Images**: Gemini 1.5 Flash vision model extracts text via base64-encoded image input
-- **Citations**: AI must reference exact page/paragraph from extracted markers
+### Benefits
+- **Instant repeats**: Re-asking the same question returns the cached answer immediately
+- **Consistency**: Same question always gets the same answer (within context window)
+- **Cost efficiency**: Fewer AI API calls for repeated queries
+- **Conversation flow**: Natural to re-ask or re-phrase questions
 
-### Multi-Document Chat
-Users can upload and switch between multiple documents. The system:
-- Tracks each document separately in SQLite + ChromaDB
-- Allows selecting active document from the sidebar/document list
-- Maintains separate chat history per document
-- Retrieves context from the active document's vector store
+### Limitations
+- Memory is per-user (not shared across users)
+- Answers are cached as-is (citations may not be re-extracted on repeat)
+- Limited to 10 entries per user (oldest automatically removed)
 
 ---
 

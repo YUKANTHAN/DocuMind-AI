@@ -401,8 +401,34 @@ function removeMessage(id) {
     if (el) el.remove();
 }
 
-// Make selectDocument global so HTML onclick can find it
-window.selectDocument = selectDocument;
+// --- THEME TOGGLE ---
+const themeToggle = document.getElementById('theme-toggle');
+const html = document.documentElement;
 
-// Initial check
-checkAuth();
+themeToggle.addEventListener('click', () => {
+    if (html.getAttribute('data-theme') === 'light') {
+        html.setAttribute('data-theme', 'dark');
+        themeToggle.setAttribute('title', 'Switch to Light Mode');
+        themeToggle.innerHTML = '🌙';
+        localStorage.setItem('docq-theme', 'dark');
+    } else {
+        html.setAttribute('data-theme', 'light');
+        themeToggle.setAttribute('title', 'Switch to Dark Mode');
+        themeToggle.innerHTML = '☀️';
+        localStorage.setItem('docq-theme', 'light');
+    }
+});
+
+// Check for saved theme preference or prefers-color-scheme
+document.addEventListener('DOMContentLoaded', () => {
+    const savedTheme = localStorage.getItem('docq-theme');
+    const prefersDark = window.matchMedia('(prefers-color-scheme: dark)').matches;
+
+    if (savedTheme) {
+        html.setAttribute('data-theme', savedTheme);
+    } else if (prefersDark) {
+        html.setAttribute('data-theme', 'dark');
+        themeToggle.innerHTML = '🌙';
+        themeToggle.setAttribute('title', 'Switch to Light Mode');
+    }
+});

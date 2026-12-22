@@ -818,11 +818,54 @@ footer {
 ::-webkit-scrollbar-thumb:hover   { background: var(--border-hi); }
 
 /* ══════════════════════════════
-   SELECTION
+   THEME VARIANTS
 ═════════════════════════════ */
-::selection {
-    background: var(--accent-dim);
-    color: var(--text);
+[data-theme="light"] {
+    --bg:          #f8f9fa;
+    --bg-raised:   #ffffff;
+    --bg-overlay:  #f1f3f5;
+    --bg-hover:    #e9ecef;
+    --bg-active:   #dee2e6;
+
+    --border:      #adb5bd;
+    --border-mid:  #6c757d;
+    --border-hi:   #495057;
+
+    --text:        #212529;
+    --text-dim:    #6c757d;
+    --text-faint:  #495057;
+
+    --accent:      #7b68ee;
+    --accent-dim:  rgba(123, 104, 238, 0.12);
+    --accent-mid:  rgba(123, 104, 238, 0.25);
+
+    --red:         #e5484d;
+    --green:       #30a46c;
+    --amber:       #f59f00;
+}
+
+[data-theme="dark"] {
+    --bg:          #0c0c0e;
+    --bg-raised:   #111114;
+    --bg-overlay:  #16161a;
+    --bg-hover:    #1c1c21;
+    --bg-active:   #22222a;
+
+    --border:      #1e1e26;
+    --border-mid:  #2a2a35;
+    --border-hi:   #38384a;
+
+    --text:        #e2e2e8;
+    --text-dim:    #8888a0;
+    --text-faint:  #44445a;
+
+    --accent:      #7b68ee;
+    --accent-dim:  rgba(123, 104, 238, 0.12);
+    --accent-mid:  rgba(123, 104, 238, 0.25);
+
+    --red:         #e5484d;
+    --green:       #30a46c;
+--amber:       #f59f00;
 }
 
 /* ══════════════════════════════
@@ -853,4 +896,36 @@ footer {
         font-size: 10px;
         padding: 0px 3px;
     }
+}
+
+/* ══════════════════════════════
+   THEME TOGGLE
+═════════════════════════════ */
+#theme-toggle {
+    width: 36px;
+    height: 36px;
+    border-radius: var(--radius-sm);
+    background: var(--bg-overlay);
+    border: 1px solid var(--border);
+    color: var(--text-dim);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    font-size: 16px;
+    transition: background 0.15s, border-color 0.15s, color 0.15s;
+}
+
+#theme-toggle:hover {
+    background: var(--bg-hover);
+    border-color: var(--border-mid);
+    color: var(--text);
+}
+
+#theme-toggle.sun {
+    color: #f5a623;
+}
+
+#theme-toggle.moon {
+    color: var(--accent);
 }

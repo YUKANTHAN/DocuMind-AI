@@ -32,12 +32,14 @@ class DocumentProvider {
     return null;
   }
 
-  Future<List<DocumentModel>> getDocuments() async {
+  Future<List<DocumentModel>> searchDocuments({
+    required String query,
+  }) async {
     final token = await _auth.getToken();
     if (token == null) return [];
 
     final response = await http.get(
-      Uri.parse(ApiConstants.documents),
+      Uri.parse('${ApiConstants.documents}?search=$query'),
       headers: {
         'Authorization': 'Bearer $token',
         'Content-Type': 'application/json',

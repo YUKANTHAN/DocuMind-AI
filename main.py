@@ -75,6 +75,16 @@ class DBChat(Base):
     user_id = Column(Integer, ForeignKey("users.id"))
     document = relationship("DBDocument", back_populates="chats")
 
+class DBChatMemory(Base):
+    __tablename__ = "chat_memory"
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"))
+    question = Column(Text)
+    answer = Column(Text)
+    document_id = Column(Integer, ForeignKey("documents.id"))
+    answer_hash = Column(String, index=True)
+    timestamp = Column(DateTime, default=datetime.utcnow)
+
 Base.metadata.create_all(bind=engine)
 
 def get_db():
@@ -113,11 +123,11 @@ RULES:
 6. Keep the answer concise and professional.
 7. Format citations as: [Page X, Paragraph Y] at the end of relevant sentences."""
 
-from typing import Optional
+from typing import Optional, List
 class QuestionRequest(BaseModel):
     question: str
     system_prompt: Optional[str] = None
-    document_id: Optional[int] = None # To support switching between docs
+    document_ids: Optional[List[int]] = None # To support multiple documents
 
 # --- AUTH ENDPOINTS ---
 @app.post("/auth/login")
@@ -172,13 +182,32 @@ def chunk_text(text: str, chunk_size: int = 500) -> list:
         start += chunk_size - 100  # 100 char overlap
     return chunks
 
-def extract_page_from_text(text_chunk: str) -> int:
-    """Extract page number from text chunk if present."""
-    import re
-    match = re.search(r'\[PAGE (\d+)\]', text_chunk)
-    if match:
-        return int(match.group(1))
-    return 1
+def detect_question_ambiguity(question: str, context_text: str) -> dict:
+    """Analyze if a question is ambiguous and needs clarification."""
+    ambiguity_keywords = [
+        "that clause", "that part", "this thing", "this stuff",
+        "it", "they", "we", "the agreement", "the document",
+        "more info", "details", "further information"
+    ]
+    
+    question_lower = question.lower().strip()
+    
+    # Check for ambiguous pronouns/refers
+    is_ambiguous = any(kw in question_lower for kw in ambiguity_keywords)
+    
+    # Check if answer would be in document
+    has_sufficient_context = len(context_text) > 100
+    
+    return {
+        "is_ambiguous": is_ambiguous and not has_sufficient_context,
+        "needs_clarification": is_ambiguous,
+        "confidence": 0.8 if is_ambiguous else 0.95
+    }
+
+def compute_answer_hash(answer: str) -> str:
+    """Compute a simple hash for answer deduplication."""
+    import hashlib
+    return hashlib.sha256(answer.lower().encode()).hexdigest()[:16]
 
 def get_doc_ids_by_user(user_email: str) -> list:
     """Get all document IDs for a user from ChromaDB."""
@@ -305,11 +334,17 @@ elif ext.lower() in ALLOWED_IMAGE_EXTENSIONS:
         raise HTTPException(status_code=500, detail=f"Failed to process file: {str(e)}")
 
 @app.get("/documents")
-async def get_documents(request: Request, db: Session = Depends(get_db)):
+async def get_documents(request: Request, db: Session = Depends(get_db), q: str = None):
     user = request.session.get("user")
     if not user:
         return []
-    docs = db.query(DBDocument).filter(DBDocument.user_id == user["id"]).order_by(DBDocument.upload_date.desc()).all()
+    
+    query = db.query(DBDocument).filter(DBDocument.user_id == user["id"])
+    
+    if q:
+        query = query.filter(DBDocument.filename.ilike(f"%{q}%"))
+    
+    docs = query.order_by(DBDocument.upload_date.desc()).all()
     return [{"id": d.id, "filename": d.filename, "date": d.upload_date.isoformat()} for d in docs]
 
 @app.get("/documents/{doc_id}/context")
@@ -350,23 +385,75 @@ async def ask_question(request_data: QuestionRequest, request: Request, db: Sess
 
     sys_prompt = request_data.system_prompt if request_data.system_prompt else DEFAULT_SYSTEM_PROMPT
     
-    # Use ChromaDB retrieval for better context if document is large
-    retrieval_context = ""
-    if context["text"][:30000].__len__() > 20000:
-        # Document is large - use ChromaDB retrieval
+    # --- Agentic: Detect question ambiguity ---
+    ambiguity_analysis = detect_question_ambiguity(request_data.question, context["text"][:30000])
+    
+    if ambiguity_analysis["needs_clarification"]:
+        # Return clarifying questions instead of answering
+        clarifying_questions = [
+            "Could you specify which part of the document you're referring to?",
+            "Are you asking about a specific page or paragraph?",
+            "Could you rephrase your question with more detail?"
+        ]
+        # Select 2-3 relevant questions based on the ambiguity
+        selected_questions = clarifying_questions[:2]
+        
+        return {
+            "clarifying_questions": selected_questions,
+            "ambiguity_detected": True,
+            "message": "Your question is ambiguous. Please provide more detail so I can answer accurately."
+        }
+    # -----------------------------------------
+    
+    # Check conversation memory for similar previous questions
+    answer_hash = compute_answer_hash(request_data.question)
+    memory_entry = db.query(DBChatMemory).filter(
+        DBChatMemory.user_id == user["id"],
+        DBChatMemory.answer_hash == answer_hash,
+        DBChatMemory.document_id == context["doc_id"]
+    ).order_by(DBChatMemory.timestamp.desc()).first()
+    
+    if memory_entry:
+        # Return cached answer from memory
+        cached_citations = []
+        import re
+        citation_pattern = r'\[Page (\d+), Paragraph (\d+)\]'
+        for match in re.finditer(citation_pattern, memory_entry.answer):
+            cached_citations.append({"page": int(match.group(1)), "paragraph": int(match.group(2))})
+        
+        return {
+            "answer": memory_entry.answer,
+            "citations": cached_citations,
+            "ambiguity_detected": False,
+            "from_memory": True
+        }
+    # -----------------------------------------
+    
+    # Determine which documents to use
+    target_doc_ids = request_data.document_ids or [context["doc_id"]]
+    
+    # Use ChromaDB retrieval for better context across selected docs
+    retrieval_context_parts = []
+    for doc_id in target_doc_ids:
         try:
             results = collection.get(
-                where={"doc_id": context["doc_id"]},
-                limit=5
+                where={"doc_id": doc_id},
+                limit=3
             )
             if results["documents"]:
-                retrieval_context = "\n--- RETRIEVED CONTEXT ---\n"
                 for i, doc in enumerate(results["documents"]):
-                    retrieval_context += f"\n[Chunk {i+1}] {doc}\n"
+                    retrieval_context_parts.append(f"\n[Doc {doc_id}, Chunk {i+1}] {doc}")
         except Exception:
-            pass  # Fall back to full text if ChromaDB fails
+            pass  # Fall back if ChromaDB fails
     
-    full_prompt = f"{sys_prompt}\n\nDOCUMENT TEXT ({context['filename']}):\n{context['text'][:30000]}{retrieval_context}\n\nUSER QUESTION: {request_data.question}\n\nANSWER:"
+    # Combine text from all selected documents
+    combined_text = ""
+    for doc_id in target_doc_ids:
+        doc = db.query(DBDocument).filter(DBDocument.id == doc_id, DBDocument.user_id == user["id"]).first()
+        if doc:
+            combined_text += doc.content[:5000]  # Limit per doc to avoid context overflow
+    
+    full_prompt = f"{sys_prompt}\n\nDOCUMENT TEXTS:\n{combined_text}\n\n--- RETRIEVED CONTEXT ---\n" + "\n".join(retrieval_context_parts) + f"\n\nUSER QUESTION: {request_data.question}\n\nANSWER:"
 
     answer = "AI processing failed."
     # Try NVIDIA
@@ -395,10 +482,31 @@ async def ask_question(request_data: QuestionRequest, request: Request, db: Sess
         question=request_data.question,
         answer=answer,
         document_id=context["doc_id"],
-        user_id=user["id"]
+        user_id=user["id"],
+        answer_hash=compute_answer_hash(answer)
     )
     db.add(db_chat)
     db.commit()
+    
+    # Save to conversation memory (limited to last 10 per user)
+    memory_entry = DBChatMemory(
+        user_id=user["id"],
+        question=request_data.question,
+        answer=answer,
+        document_id=context["doc_id"],
+        answer_hash=compute_answer_hash(answer)
+    )
+    db.add(memory_entry)
+    
+    # Keep only last 10 memory entries per user
+    count = db.query(DBChatMemory).filter(DBChatMemory.user_id == user["id"]).count()
+    if count > 10:
+        old_entries = db.query(DBChatMemory).filter(
+            DBChatMemory.user_id == user["id"]
+        ).order_by(DBChatMemory.timestamp.asc()).limit(count - 10).all()
+        for entry in old_entries:
+            db.delete(entry)
+        db.commit()
 
     # Parse citations from answer for UI source highlighting
     citations = []
