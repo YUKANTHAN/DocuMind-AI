@@ -819,8 +819,38 @@ footer {
 
 /* ══════════════════════════════
    SELECTION
-══════════════════════════════ */
+═════════════════════════════ */
 ::selection {
     background: var(--accent-dim);
     color: var(--text);
+}
+
+/* ══════════════════════════════
+   CITATION HIGHLIGHTS
+══════════════════════════════ */
+.citation {
+    color: var(--accent);
+    font-size: 12px;
+    font-weight: 500;
+    background: var(--accent-dim);
+    border-radius: var(--radius-xs);
+    padding: 1px 4px;
+    margin-left: 2px;
+    margin-right: 2px;
+    transition: color 0.15s ease, background 0.15s ease;
+    cursor: help;
+    white-space: nowrap;
+}
+
+.citation:hover {
+    color: var(--accent-mid);
+    background: var(--accent-dim);
+}
+
+/* Reduce citation size on mobile */
+@media (max-width: 768px) {
+    .citation {
+        font-size: 10px;
+        padding: 0px 3px;
+    }
 }

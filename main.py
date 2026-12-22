@@ -1,6 +1,7 @@
 import os
-import PyPDF2
+import base64
 import shutil
+import chromadb
 from datetime import datetime
 from fastapi import FastAPI, UploadFile, File, HTTPException, Request, Depends
 from fastapi.staticfiles import StaticFiles
@@ -38,6 +39,12 @@ DATABASE_URL = "sqlite:///./database.db"
 engine = create_engine(DATABASE_URL, connect_args={"check_same_thread": False})
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
 Base = declarative_base()
+
+# ChromaDB vector store for RAG
+chroma_client = chromadb.EphemeralClient()
+collection = chroma_client.get_or_create_collection(name="documents")
+
+# --- DATABASE MODELS ---
 
 class DBUser(Base):
     __tablename__ = "users"
@@ -101,9 +108,10 @@ RULES:
 1. Answer ONLY using the information found in the DOCUMENT TEXT below.
 2. If the answer is not present in the document, you MUST respond with exactly: "Not available in document"
 3. Do NOT use any external knowledge or hallucinate facts.
-4. If you find the answer, ALWAYS mention the page number(s) where the info was found (e.g., "According to page 5...").
-5. The text contains markers like "--- [PAGE X] ---" to help you identify page numbers.
-6. Keep the answer concise and professional."""
+4. If you find the answer, ALWAYS mention the page number(s) and paragraph position where the info was found (e.g., "According to page 5, paragraph 2...").
+5. The text contains markers like "--- [PAGE X] ---" for page numbers and "--- [PARA Y] ---" for paragraph positions within each page.
+6. Keep the answer concise and professional.
+7. Format citations as: [Page X, Paragraph Y] at the end of relevant sentences."""
 
 from typing import Optional
 class QuestionRequest(BaseModel):
@@ -152,14 +160,61 @@ async def get_me(request: Request):
     return {"authenticated": True, "user": user}
 
 # --- DOCUMENT & QA ENDPOINTS ---
+ALLOWED_IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp", ".bmp"}
+
+def chunk_text(text: str, chunk_size: int = 500) -> list:
+    """Split text into overlapping chunks for vector storage."""
+    chunks = []
+    start = 0
+    while start < len(text):
+        end = min(start + chunk_size, len(text))
+        chunks.append(text[start:end])
+        start += chunk_size - 100  # 100 char overlap
+    return chunks
+
+def extract_page_from_text(text_chunk: str) -> int:
+    """Extract page number from text chunk if present."""
+    import re
+    match = re.search(r'\[PAGE (\d+)\]', text_chunk)
+    if match:
+        return int(match.group(1))
+    return 1
+
+def get_doc_ids_by_user(user_email: str) -> list:
+    """Get all document IDs for a user from ChromaDB."""
+    try:
+        results = collection.get(
+            where={"filename": {"$regex": user_email}}
+        )
+        return results.get("ids", [])
+    except Exception:
+        return []
+
+def extract_text_from_image(image_path: str, model) -> str:
+    """Extract text from an image using Gemini vision model."""
+    with open(image_path, "rb") as f:
+        image_data = base64.b64encode(f.read()).decode("utf-8")
+    
+    prompt = """Extract all text from this image. Preserve the content accurately.
+    If there are tables, lists, or structured content, try to preserve the structure.
+    Output the extracted text directly - no analysis or commentary."""
+    
+    try:
+        response = model.generate_content([
+            {"mime_type": "image/jpeg", "data": image_data},
+            prompt
+        ])
+        return response.text.strip()
+    except Exception as e:
+        return f"[OCR FAILED: {str(e)}]"
+
 @app.post("/upload")
 async def upload_pdf(request: Request, file: UploadFile = File(...), db: Session = Depends(get_db)):
     user = request.session.get("user")
     if not user:
         raise HTTPException(status_code=401, detail="Please log in first")
     
-    if not file.filename.lower().endswith(".pdf"):
-        raise HTTPException(status_code=400, detail="Only PDF files are allowed")
+    ext = get_file_extension(file.filename)
     
     # Setup user directory
     user_dir = os.path.join("uploads", user["email"])
@@ -171,12 +226,32 @@ async def upload_pdf(request: Request, file: UploadFile = File(...), db: Session
         shutil.copyfileobj(file.file, buffer)
     
     try:
-        # Extract text
-        pdf_reader = PyPDF2.PdfReader(file_path)
         full_text = ""
-        for i, page in enumerate(pdf_reader.pages):
-            text = page.extract_text() or ""
-            full_text += f"\n--- [PAGE {i+1}] ---\n{text}\n"
+        
+        if ext == ".pdf":
+            # Extract text from PDF with page and paragraph markers
+            pdf_reader = PyPDF2.PdfReader(file_path)
+            for i, page in enumerate(pdf_reader.pages):
+                text = page.extract_text() or ""
+                paragraphs = [p.strip() for p in text.split("\n\n") if p.strip()]
+                for j, para in enumerate(paragraphs):
+                    full_text += f"\n--- [PAGE {i+1}] ---\n--- [PARA {j+1}] ---\n{para}\n"
+        
+elif ext.lower() in ALLOWED_IMAGE_EXTENSIONS:
+            # Extract text from image using Gemini vision
+            genai_key = os.getenv("GEMINI_API_KEY")
+            if not genai_key:
+                raise HTTPException(status_code=500, detail="No Gemini API key configured for image processing")
+            
+            genai.configure(api_key=genai_key)
+            model = genai.GenerativeModel('gemini-1.5-flash')
+            
+            extracted = extract_text_from_image(file_path, model)
+            # Add paragraph marker treating entire text as paragraph 1
+            full_text = f"\n--- [IMAGE] ---\n--- [PARA 1] ---\n{extracted}\n"
+        
+        else:
+            raise HTTPException(status_code=400, detail=f"Unsupported file type: {ext}. Allowed: PDF, PNG, JPG, JPEG, WebP, BMP")
         
         # Save to DB
         db_doc = DBDocument(
@@ -189,6 +264,25 @@ async def upload_pdf(request: Request, file: UploadFile = File(...), db: Session
         db.commit()
         db.refresh(db_doc)
         
+        # --- Add to ChromaDB vector store ---
+        # Chunk the text for embedding (keep within model context limits)
+        chunks = chunk_text(full_text, 500)  # 500 char chunks with overlap
+        chunk_ids = []
+        for i, chunk in enumerate(chunks):
+            chunk_id = f"{db_doc.id}_{i}"
+            collection.add(
+                documents=[chunk],
+                metadatas=[{
+                    "doc_id": db_doc.id,
+                    "filename": db_doc.filename,
+                    "page": extract_page_from_text(chunk),
+                    "file_type": "image" if ext.lower() in ALLOWED_IMAGE_EXTENSIONS else "pdf"
+                }],
+                ids=[chunk_id]
+            )
+            chunk_ids.append(chunk_id)
+        # --------------------------------
+        
         # Set as active context
         active_contexts[user["email"]] = {
             "text": full_text,
@@ -199,11 +293,16 @@ async def upload_pdf(request: Request, file: UploadFile = File(...), db: Session
         return {
             "message": "File uploaded and processed", 
             "id": db_doc.id,
-            "filename": file.filename
+            "filename": file.filename,
+            "type": "image" if ext.lower() in ALLOWED_IMAGE_EXTENSIONS else "pdf",
+            "chunks_indexed": len(chunk_ids),
+            "vector_store": "chromadb"
         }
+    except HTTPException:
+        raise
     except Exception as e:
         print(f"Upload error: {e}")
-        raise HTTPException(status_code=500, detail=f"Failed to process PDF: {str(e)}")
+        raise HTTPException(status_code=500, detail=f"Failed to process file: {str(e)}")
 
 @app.get("/documents")
 async def get_documents(request: Request, db: Session = Depends(get_db)):
@@ -250,7 +349,24 @@ async def ask_question(request_data: QuestionRequest, request: Request, db: Sess
         raise HTTPException(status_code=500, detail="No AI API keys configured.")
 
     sys_prompt = request_data.system_prompt if request_data.system_prompt else DEFAULT_SYSTEM_PROMPT
-    full_prompt = f"{sys_prompt}\n\nDOCUMENT TEXT ({context['filename']}):\n{context['text'][:30000]}\n\nUSER QUESTION: {request_data.question}\n\nANSWER:"
+    
+    # Use ChromaDB retrieval for better context if document is large
+    retrieval_context = ""
+    if context["text"][:30000].__len__() > 20000:
+        # Document is large - use ChromaDB retrieval
+        try:
+            results = collection.get(
+                where={"doc_id": context["doc_id"]},
+                limit=5
+            )
+            if results["documents"]:
+                retrieval_context = "\n--- RETRIEVED CONTEXT ---\n"
+                for i, doc in enumerate(results["documents"]):
+                    retrieval_context += f"\n[Chunk {i+1}] {doc}\n"
+        except Exception:
+            pass  # Fall back to full text if ChromaDB fails
+    
+    full_prompt = f"{sys_prompt}\n\nDOCUMENT TEXT ({context['filename']}):\n{context['text'][:30000]}{retrieval_context}\n\nUSER QUESTION: {request_data.question}\n\nANSWER:"
 
     answer = "AI processing failed."
     # Try NVIDIA
@@ -284,7 +400,14 @@ async def ask_question(request_data: QuestionRequest, request: Request, db: Sess
     db.add(db_chat)
     db.commit()
 
-    return {"answer": answer}
+    # Parse citations from answer for UI source highlighting
+    citations = []
+    import re
+    citation_pattern = r'\[Page (\d+), Paragraph (\d+)\]'
+    for match in re.finditer(citation_pattern, answer):
+        citations.append({"page": int(match.group(1)), "paragraph": int(match.group(2))})
+    
+    return {"answer": answer, "citations": citations}
 
 @app.get("/prompt/default")
 async def get_default_prompt():

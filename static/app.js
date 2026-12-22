@@ -1,4 +1,6 @@
+
 const pdfUpload = document.getElementById('pdf-upload');
+const imageUpload = document.getElementById('image-upload');
 const uploadSection = document.getElementById('upload-section');
 const chatSection = document.getElementById('chat-section');
 const chatContainer = document.getElementById('chat-container');
@@ -9,6 +11,7 @@ const fileInfo = document.getElementById('file-info');
 const uploadLoader = document.getElementById('upload-loader');
 const statusBadge = document.getElementById('status-badge');
 const resetBtn = document.getElementById('reset-upload');
+const fileTypeLabel = document.getElementById('file-type-label');
 
 // Auth elements
 const authOverlay = document.getElementById('auth-overlay');
@@ -44,11 +47,11 @@ async function checkAuth() {
         if (data.authenticated) {
             authOverlay.style.opacity = '0';
             setTimeout(() => authOverlay.classList.add('hidden'), 500);
-            
+
             userInfo.style.display = 'flex';
             userAvatar.src = data.user.picture;
             userName.textContent = data.user.name;
-            
+
             // Load history after auth
             loadDocumentHistory();
         } else {
@@ -135,12 +138,12 @@ async function loadDocumentHistory() {
     try {
         const response = await fetch(`${API_BASE}/documents`);
         const docs = await response.json();
-        
+
         if (docs.length === 0) {
             docList.innerHTML = '<div class="doc-item empty">No uploads yet</div>';
             return;
         }
-        
+
         docList.innerHTML = docs.map(doc => `
             <div class="doc-item ${doc.id === activeDocId ? 'active' : ''}" onclick="selectDocument(${doc.id})">
                 <span class="doc-icon">📄</span> ${doc.filename}
@@ -153,12 +156,12 @@ async function loadDocumentHistory() {
 
 async function selectDocument(docId) {
     activeDocId = docId;
-    
+
     // Clear chat UI and show loading
     chatContainer.innerHTML = '<div class="message system-message">Loading history...</div>';
     uploadSection.classList.add('hidden');
     chatSection.classList.remove('hidden');
-    
+
     // Update active state in UI
     document.querySelectorAll('.doc-item').forEach(el => el.classList.remove('active'));
     loadDocumentHistory(); // Re-render to show active state
@@ -166,10 +169,10 @@ async function selectDocument(docId) {
     try {
         const response = await fetch(`${API_BASE}/documents/${docId}/context`);
         const data = await response.json();
-        
+
         statusBadge.querySelector('.text').textContent = data.filename;
         statusBadge.classList.add('active');
-        
+
         chatContainer.innerHTML = '';
         if (data.history && data.history.length > 0) {
             data.history.forEach(chat => {
@@ -215,7 +218,7 @@ pdfUpload.addEventListener('change', async (e) => {
             activeDocId = data.id;
             statusBadge.querySelector('.text').textContent = file.name;
             statusBadge.classList.add('active');
-            
+
             // Refresh history
             loadDocumentHistory();
 
@@ -224,6 +227,58 @@ pdfUpload.addEventListener('change', async (e) => {
                 chatSection.classList.remove('hidden');
                 chatContainer.innerHTML = '';
                 addMessage(`Document loaded! Ask me anything about "${file.name}".`, 'system');
+            }, 800);
+        } else {
+            alert(`Error: ${data.detail}`);
+            resetUpload();
+        }
+    } catch (error) {
+        console.error('Upload failed:', error);
+        alert('Upload failed. Is the server running?');
+        resetUpload();
+    } finally {
+        uploadLoader.classList.add('hidden');
+    }
+});
+
+imageUpload.addEventListener('change', async (e) => {
+    const file = e.target.files[0];
+    if (!file) return;
+
+    if (!file.type.startsWith('image/')) {
+        alert('Please upload an image file (PNG, JPG, WebP, etc.).');
+        return;
+    }
+
+    uploadLoader.classList.remove('hidden');
+    filenameSpan.textContent = file.name;
+    fileInfo.classList.remove('hidden');
+    document.querySelector('.custom-file-upload').classList.add('hidden');
+
+    const formData = new FormData();
+    formData.append('file', file);
+
+    try {
+        const response = await fetch(`${API_BASE}/upload`, {
+            method: 'POST',
+            body: formData
+        });
+
+        const data = await response.json();
+
+        if (response.ok) {
+            activeDocId = data.id;
+            statusBadge.querySelector('.text').textContent = file.name;
+            statusBadge.classList.add('active');
+
+            // Refresh history
+            loadDocumentHistory();
+
+            setTimeout(() => {
+                uploadSection.classList.add('hidden');
+                chatSection.classList.remove('hidden');
+                chatContainer.innerHTML = '';
+                addMessage(`Image loaded! Ask me anything about the content.`, 'system');
             }, 800);
         } else {
             alert(`Error: ${data.detail}`);
@@ -268,17 +323,19 @@ async function sendMessage() {
             headers: {
                 'Content-Type': 'application/json'
             },
-            body: JSON.stringify({ 
+            body: JSON.stringify({
                 question,
                 system_prompt: currentSystemPrompt || null
             })
         });
 
         const data = await response.json();
-        
+
         removeMessage(loadingId);
         if (response.ok) {
-            addMessage(data.answer, 'system');
+            // Highlight citations in the answer
+            const answerWithCitations = highlightCitations(data.answer, data.citations);
+            addMessage(answerWithCitations, 'system');
         } else {
             addMessage(`Error: ${data.detail}`, 'system');
         }
@@ -286,6 +343,33 @@ async function sendMessage() {
         removeMessage(loadingId);
         addMessage('Something went wrong. Please check your connection.', 'system');
     }
+}
+
+function highlightCitations(answer, citations) {
+    if (!citations || citations.length === 0) {
+        return answer;
+    }
+
+    let result = answer;
+    // Sort citations by page number descending to apply offsets correctly
+    const sorted = [...citations].sort((a, b) => b.page - a.page);
+
+    for (const cite of sorted) {
+        const citationMarker = `[Page ${cite.page}, Paragraph ${cite.paragraph}]`;
+        const regex = new RegExp(citationMarker, 'g');
+        result = result.replace(regex, `<span class="citation" data-page="${cite.page}" data-paragraph="${cite.paragraph}">[Page ${cite.page}, Para ${cite.paragraph}]</span>`);
+    }
+
+    // Replace unmarked citations that AI might have added
+    const unmarkedRegex = /\[Page \d+, Paragraph \d+\]/g;
+    const unmarkedMatches = answer.match(unmarkedRegex) || [];
+    for (const match of unmarkedMatches) {
+        if (!result.includes(`<span class="citation"`)) {
+            result = result.replace(match, `<span class="citation" data-page="${match.match(/Page (\d+)/)[1]}" data-paragraph="${match.match(/Paragraph (\d+)/)[1]}">[Page ${match.match(/Page (\d+), Paragraph (\d+)/][1].replace('Paragraph ', '').replace(']', '')}</span>`);
+        }
+    }
+
+    return result;
 }
 
 sendBtn.addEventListener('click', sendMessage);
@@ -298,13 +382,15 @@ function addMessage(text, type, isLoading = false) {
     const id = Date.now();
     msgDiv.id = `msg-${id}`;
     msgDiv.className = `message ${type}-message`;
-    
+
     if (isLoading) {
         msgDiv.innerHTML = '<div class="loader" style="width:20px;height:20px;margin:0"></div>';
+    } else if (text.includes('<span class="citation"')) {
+        msgDiv.innerHTML = text;
     } else {
         msgDiv.innerText = text;
     }
-    
+
     chatContainer.appendChild(msgDiv);
     chatContainer.scrollTop = chatContainer.scrollHeight;
     return id;

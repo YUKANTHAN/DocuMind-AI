@@ -67,14 +67,19 @@
             <section class="upload-section" id="upload-section">
                 <div class="upload-card">
                     <div class="upload-icon">📤</div>
-                    <h2>Upload your PDF</h2>
-                    <p>Interact with your documents like never before.</p>
+                    <h2>Upload your PDF or Image</h2>
+                    <p>Interact with your documents like never before. Support for PDFs, PNG, JPG, WebP images.</p>
                     <label for="pdf-upload" class="custom-file-upload">
+                        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                            <path d="M22 2L11 13M22 2L15 22L11 13L2 9L22 2Z" />
+                        </svg>
                         Choose File
                     </label>
-                    <input type="file" id="pdf-upload" accept=".pdf" />
+                    <input type="file" id="pdf-upload" accept=".pdf" hidden />
+                    <input type="file" id="image-upload" accept="image/*" hidden />
                     <div id="file-info" class="file-info hidden">
                         <span id="filename"></span>
+                        <span id="file-type" class="file-type"></span>
                         <button id="reset-upload">Change</button>
                     </div>
                     <div id="upload-loader" class="loader hidden"></div>
